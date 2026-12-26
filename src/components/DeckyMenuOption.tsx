@@ -3,6 +3,7 @@ import {DropdownItem, PanelSection, PanelSectionRow, ToggleField} from 'decky-fr
 import { countries } from '../models/Country';
 import {SiGithub} from "react-icons/si";
 import PanelSocialButton from "./PanelSocialButton";
+import DlcSalesSection from "./DlcSalesSection";
 
 const DeckyMenuOption = () => {
   const {
@@ -16,7 +17,9 @@ const DeckyMenuOption = () => {
     savePaddingBottom,
     storefronts,
     toggleStorefront,
-    storefrontKeys
+    storefrontKeys,
+    includeDlc,
+    saveIncludeDlc
   } = useSettings();
 
   const countryOptions = countries.map((country, index) => ({
@@ -36,6 +39,7 @@ const DeckyMenuOption = () => {
 
   return (
     <>
+        <DlcSalesSection enabled={includeDlc} />
         <PanelSection title="Settings">
           <PanelSectionRow>
             <DropdownItem 
@@ -54,6 +58,13 @@ const DeckyMenuOption = () => {
               label="Allow vouchers in prices" 
               checked={allowVouchersInPrices}
               onChange={(checked) => saveVouchers(checked)}
+            /></PanelSectionRow>
+          <PanelSectionRow>
+            <ToggleField
+              label="Include DLC"
+              description="Rotate up to 5 on-sale DLC through the price bar and list all of them here"
+              checked={includeDlc}
+              onChange={(checked) => saveIncludeDlc(checked)}
             /></PanelSectionRow>
         </PanelSection>
         <PanelSection title="Storefronts">

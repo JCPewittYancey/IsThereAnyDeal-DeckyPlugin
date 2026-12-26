@@ -8,6 +8,7 @@ export enum Setting {
   FONTSIZE = "fontSize",
   PADDING_BOTTOM = "paddingBottom",
   STOREFRONTS = "storefronts",
+  INCLUDE_DLC = "includeDlc",
 
 }
 
@@ -20,7 +21,8 @@ export class Settings {
     country: "US",
     fontSize: 16,
     paddingBottom: 10,
-    storefronts: [Storefronts.meta.Steam]
+    storefronts: [Storefronts.meta.Steam],
+    includeDlc: true
   };
 
   constructor(serverAPI: ServerAPI) {

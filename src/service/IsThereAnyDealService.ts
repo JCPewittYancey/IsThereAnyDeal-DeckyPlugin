@@ -37,6 +37,15 @@ export interface EditionPrice {
     message: string | null
 }
 
+/** A DLC that is discounted somewhere right now. */
+export interface DlcSale {
+    steamAppId: number
+    itadId: string
+    deal: Deal
+    /** Filled in by getDlcNames */
+    name?: string
+}
+
 interface SteamSub {
     packageid: number
     option_text?: string
@@ -176,62 +185,148 @@ export class IsThereAnyDealService {
    * The editions sold on a Steam store page, each matched to its IsThereAnyDeal game.
    * Falls back to just the app when Steam lists no purchase options.
    */
+  private steamAppData = new Map<string, Promise<any | null>>()
+  private dlcSales = new Map<string, { at: number; request: Promise<DlcSale[]> }>()
+  private itadTitles = new Map<string, string>()
+
+  /** Steam's store data for an app (name, package_groups, dlc), fetched once per app. */
+  public getSteamAppData = (appId: string): Promise<any | null> => {
+    const existing = this.steamAppData.get(appId)
+    if (existing) return existing
+    const request = (async () => {
+      try {
+        const country: string = (await SETTINGS.load(Setting.COUNTRY)) || "US"
+        const steamResponse: ServerResponse<ServerResponseResult> =
+          await this.serverAPI.fetchNoCors<ServerResponseResult>(
+            `https://store.steampowered.com/api/appdetails?appids=${encodeURIComponent(appId)}&cc=${encodeURIComponent(country.toLowerCase())}`,
+            { method: 'GET' }
+          )
+        if (!steamResponse.success) return null
+        const body = JSON.parse(steamResponse.result.body)
+        return body?.[appId]?.success ? body[appId].data : null
+      } catch (e) {
+        return null
+      }
+    })()
+    this.steamAppData.set(appId, request)
+    // Don't keep failures around: a later visit should try again
+    request.then((data) => { if (!data) this.steamAppData.delete(appId) })
+    return request
+  }
+
+  /** Steam shop IDs ("app/123", "sub/456") to ITAD game IDs, in chunks. */
+  private lookupSteamShopIds = async (shopIds: string[]): Promise<Record<string, string | null>> => {
+    const mapping: Record<string, string | null> = {}
+    for (let i = 0; i < shopIds.length; i += 100) {
+      const chunk = shopIds.slice(i, i + 100)
+      try {
+        const lookupResponse: ServerResponse<ServerResponseResult> =
+          await this.serverAPI.fetchNoCors<ServerResponseResult>(
+            `https://api.isthereanydeal.com/lookup/id/shop/${STEAM_SHOP_ID_ITAD}/v1?key=${atob(atob(this.notWhatYouThinkItIs))}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              //@ts-ignore
+              json: chunk,
+            }
+          )
+        if (lookupResponse.success) Object.assign(mapping, JSON.parse(lookupResponse.result.body) ?? {})
+      } catch (e) {
+        // leave this chunk unmapped
+      }
+    }
+    return mapping
+  }
+
+  /**
+   * DLC of an app that is on sale somewhere right now (its lowest allowed price is a
+   * discount), biggest discount first. Names are not included: see getDlcNames.
+   */
+  public getDlcSales = (appId: string): Promise<DlcSale[]> => {
+    const existing = this.dlcSales.get(appId)
+    // Sale prices change, so the list is reused for 30 minutes at most
+    if (existing && Date.now() - existing.at < 30 * 60 * 1000) return existing.request
+    const request = (async () => {
+      const data = await this.getSteamAppData(appId)
+      const dlcIds: number[] = Array.isArray(data?.dlc) ? data.dlc : []
+      if (dlcIds.length === 0) return []
+
+      const mapping = await this.lookupSteamShopIds(dlcIds.map((id) => "app/" + id))
+      const itadToSteam = new Map<string, number>()
+      for (const id of dlcIds) {
+        const itadId = mapping["app/" + id]
+        if (itadId && !itadToSteam.has(itadId)) itadToSteam.set(itadId, id)
+      }
+
+      const ids = [...itadToSteam.keys()]
+      const sales: DlcSale[] = []
+      for (let i = 0; i < ids.length; i += 50) {
+        const deals = await this.getBestDealsForGameIds(ids.slice(i, i + 50))
+        for (const [itadId, deal] of deals) {
+          if ((deal.cut ?? 0) > 0) sales.push({ steamAppId: itadToSteam.get(itadId)!, itadId, deal })
+        }
+      }
+      sales.sort((a, b) => (b.deal.cut - a.deal.cut) || (a.deal.price.amount - b.deal.price.amount))
+      return sales
+    })()
+    this.dlcSales.set(appId, { at: Date.now(), request })
+    request.catch(() => this.dlcSales.delete(appId))
+    return request
+  }
+
+  /** Fills in DLC names from IsThereAnyDeal, a few requests at a time, cached per game. */
+  public getDlcNames = async (sales: DlcSale[]): Promise<DlcSale[]> => {
+    const missing = sales.filter((sale) => !this.itadTitles.has(sale.itadId))
+    for (let i = 0; i < missing.length; i += 4) {
+      await Promise.all(missing.slice(i, i + 4).map(async (sale) => {
+        try {
+          const infoResponse: ServerResponse<ServerResponseResult> =
+            await this.serverAPI.fetchNoCors<ServerResponseResult>(
+              `https://api.isthereanydeal.com/games/info/v2?key=${atob(atob(this.notWhatYouThinkItIs))}&id=${encodeURIComponent(sale.itadId)}`,
+              { method: 'GET' }
+            )
+          if (infoResponse.success) {
+            const info = JSON.parse(infoResponse.result.body)
+            if (info?.title) this.itadTitles.set(sale.itadId, String(info.title))
+          }
+        } catch (e) {
+          // name stays unknown
+        }
+      }))
+    }
+    return sales.map((sale) => ({ ...sale, name: this.itadTitles.get(sale.itadId) ?? `DLC ${sale.steamAppId}` }))
+  }
+
   public getEditionsForSteamAppId = async (appId: string): Promise<Edition[]> => {
     const cacheKey = "steamAppIdToEditions-" + appId
     const cached = await CACHE.loadValue(cacheKey)
     if (cached) return cached
 
-    const country: string = (await SETTINGS.load(Setting.COUNTRY)) || "US"
     const editions: Edition[] = []
 
     // 1. Purchase options from Steam
-    try {
-      const steamResponse: ServerResponse<ServerResponseResult> =
-        await this.serverAPI.fetchNoCors<ServerResponseResult>(
-          `https://store.steampowered.com/api/appdetails?appids=${encodeURIComponent(appId)}&cc=${encodeURIComponent(country.toLowerCase())}`,
-          { method: 'GET' }
-        )
-      if (steamResponse.success) {
-        const body = JSON.parse(steamResponse.result.body)
-        const data = body?.[appId]?.success ? body[appId].data : null
-        const groups: SteamPackageGroup[] = data?.package_groups ?? []
-        const seenPackages = new Set<number>()
-        for (const group of groups) {
-          const recurring = group.is_recurring_subscription === true || group.is_recurring_subscription === "true"
-          if (recurring) continue
-          for (const sub of group.subs ?? []) {
-            if (sub.is_free_license || seenPackages.has(sub.packageid)) continue
-            seenPackages.add(sub.packageid)
-            const name = editionNameFromOptionText(sub.option_text ?? "") || data?.name || `Package ${sub.packageid}`
-            editions.push({ name, packageId: sub.packageid, itadId: null })
-          }
-        }
-        if (editions.length === 0 && data?.name) {
-          editions.push({ name: data.name, packageId: null, itadId: null })
+    const data = await this.getSteamAppData(appId)
+    if (data) {
+      const groups: SteamPackageGroup[] = data.package_groups ?? []
+      const seenPackages = new Set<number>()
+      for (const group of groups) {
+        const recurring = group.is_recurring_subscription === true || group.is_recurring_subscription === "true"
+        if (recurring) continue
+        for (const sub of group.subs ?? []) {
+          if (sub.is_free_license || seenPackages.has(sub.packageid)) continue
+          seenPackages.add(sub.packageid)
+          const name = editionNameFromOptionText(sub.option_text ?? "") || data.name || `Package ${sub.packageid}`
+          editions.push({ name, packageId: sub.packageid, itadId: null })
         }
       }
-    } catch (e) {
-      // Steam lookup failed; fall back to the app alone below
+      if (editions.length === 0 && data.name) {
+        editions.push({ name: data.name, packageId: null, itadId: null })
+      }
     }
 
     // 2. Match the app and every package to IsThereAnyDeal in one request
     const shopIds = ["app/" + appId, ...editions.filter(e => e.packageId !== null).map(e => "sub/" + e.packageId)]
-    let mapping: Record<string, string | null> = {}
-    try {
-      const lookupResponse: ServerResponse<ServerResponseResult> =
-        await this.serverAPI.fetchNoCors<ServerResponseResult>(
-          `https://api.isthereanydeal.com/lookup/id/shop/${STEAM_SHOP_ID_ITAD}/v1?key=${atob(atob(this.notWhatYouThinkItIs))}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            //@ts-ignore
-            json: shopIds,
-          }
-        )
-      if (lookupResponse.success) mapping = JSON.parse(lookupResponse.result.body) ?? {}
-    } catch (e) {
-      mapping = {}
-    }
+    const mapping = await this.lookupSteamShopIds(shopIds)
 
     const appItadId = mapping["app/" + appId] ?? null
     if (editions.length === 0) {

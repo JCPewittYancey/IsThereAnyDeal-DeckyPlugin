@@ -1,12 +1,18 @@
 import { Navigation, staticClasses } from 'decky-frontend-lib';
 import { useEffect, useState } from 'react'
 import { isThereAnyDealService } from '../service/IsThereAnyDealService';
-import { EditionPrice } from '../service/IsThereAnyDealService';
+import { EditionPrice, DlcSale } from '../service/IsThereAnyDealService';
 import { CACHE } from '../utils/Cache';
 import { SETTINGS, Setting } from '../utils/Settings';
 
 /** How long each edition stays on screen when a page sells several */
 const ROTATE_MS = 4000
+/** At most this many on-sale DLC join the rotation; the Quick Access panel lists all */
+const MAX_DLC_IN_BAR = 5
+
+type BarItem =
+  | { kind: "edition"; price: EditionPrice }
+  | { kind: "dlc"; sale: DlcSale }
 
 function formatPrice(price: EditionPrice, multiple: boolean): string {
   if (!price.deal) {
@@ -20,7 +26,7 @@ function formatPrice(price: EditionPrice, multiple: boolean): string {
 
 const PriceComparison = () => {
   const [appId, setAppid] = useState<string>()
-  const [prices, setPrices] = useState<EditionPrice[]>([])
+  const [prices, setPrices] = useState<BarItem[]>([])
   const [index, setIndex] = useState(0)
   const [label, setLabel] = useState("")
   const [isVisible, setIsVisible] = useState(false)
@@ -50,12 +56,26 @@ const PriceComparison = () => {
       setIsVisible(false)
       return
     }
+    // On-sale DLC join after the editions, once they are known; never blocks the price
+    const addDlc = async (editionPrices: EditionPrice[]) => {
+      if ((await SETTINGS.load(Setting.INCLUDE_DLC)) === false) return
+      const sales = await isThereAnyDealService.getDlcSales(appId)
+      if (cancelled || sales.length === 0) return
+      const named = await isThereAnyDealService.getDlcNames(sales.slice(0, MAX_DLC_IN_BAR))
+      if (cancelled) return
+      setPrices([
+        ...editionPrices.map((price): BarItem => ({ kind: "edition", price })),
+        ...named.map((sale): BarItem => ({ kind: "dlc", sale })),
+      ])
+    }
+
     isThereAnyDealService.getEditionPrices(appId)
       .then((result) => {
         if (cancelled) return
         if (result.length === 0) throw new Error("No deals found")
-        setPrices(result)
+        setPrices(result.map((price) => ({ kind: "edition", price })))
         setIsVisible(true)
+        return addDlc(result)
       })
       .catch((error: Error) => {
         if (cancelled) return
@@ -73,10 +93,20 @@ const PriceComparison = () => {
     return () => clearInterval(timer)
   }, [prices])
 
-  const current: EditionPrice | undefined = prices[index]
+  const item: BarItem | undefined = prices[index]
   const multiple = prices.length > 1
-  const editionLine = current && multiple && current.deal ? current.edition.name : ""
-  const priceLine = current ? formatPrice(current, multiple) : label
+  const editionCount = prices.filter((p) => p.kind === "edition").length
+  const current: EditionPrice | undefined = item?.kind === "edition" ? item.price : undefined
+  const sale: DlcSale | undefined = item?.kind === "dlc" ? item.sale : undefined
+  let editionLine = ""
+  let priceLine = label
+  if (current) {
+    editionLine = multiple && current.deal ? current.edition.name : ""
+    priceLine = formatPrice(current, editionCount > 1 || multiple)
+  } else if (sale) {
+    editionLine = `DLC: ${sale.name ?? sale.steamAppId}`
+    priceLine = `Lowest price on ${sale.deal.shop.name}: ${sale.deal.price.currency} ${sale.deal.price.amount} (-${sale.deal.cut}%)`
+  }
   const counter = multiple ? ` (${index + 1}/${prices.length})` : ""
   
   return (
@@ -84,7 +114,8 @@ const PriceComparison = () => {
     className={staticClasses.PanelSectionTitle}
 
     onClick={async () => {
-      current?.deal?.url && Navigation.NavigateToExternalWeb(current.deal.url)
+      const url = current?.deal?.url ?? sale?.deal.url
+      url && Navigation.NavigateToExternalWeb(url)
     }}
     
     style={{

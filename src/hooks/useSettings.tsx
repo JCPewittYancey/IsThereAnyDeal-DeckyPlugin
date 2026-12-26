@@ -8,6 +8,7 @@ export function useSettings() {
   const [fontSize, setFontSize] = useState<number>(SETTINGS.defaults.fontSize);
   const [paddingBottom, setPaddingBottom] = useState<number>(SETTINGS.defaults.paddingBottom);
   const STEAM_ONLY_DEFAULT: Record<StorefrontKey, boolean> = { Steam: true, Epic: false, GOG: false, Ubisoft: false, EA: false, Rockstar: false };
+  const [includeDlc, setIncludeDlc] = useState<boolean>(SETTINGS.defaults.includeDlc);
   const [storefronts, setStorefronts] = useState<Record<StorefrontKey, boolean>>(STEAM_ONLY_DEFAULT);
 
   useEffect(() => {
@@ -28,6 +29,10 @@ export function useSettings() {
       const loadedPaddingBottom = await SETTINGS.load(Setting.PADDING_BOTTOM);
       if (!mounted) return;
       if (loadedPaddingBottom) setPaddingBottom(Number(loadedPaddingBottom));
+
+      const loadedIncludeDlc = await SETTINGS.load(Setting.INCLUDE_DLC);
+      if (!mounted) return;
+      setIncludeDlc(loadedIncludeDlc !== false);
 
       const loadedStorefronts = await SETTINGS.load(Setting.STOREFRONTS);
       if (!mounted) return;
@@ -60,6 +65,11 @@ export function useSettings() {
     SETTINGS.save(Setting.PADDING_BOTTOM, p);
   }
 
+  const saveIncludeDlc = (v: boolean) => {
+    setIncludeDlc(v);
+    SETTINGS.save(Setting.INCLUDE_DLC, v);
+  }
+
   const toggleStorefront = (key: StorefrontKey, checked: boolean) => {
     const newMap = { ...storefronts, [key]: checked };
     setStorefronts(newMap);
@@ -75,6 +85,8 @@ export function useSettings() {
     saveFontSize,
     paddingBottom,
     savePaddingBottom,
+    includeDlc,
+    saveIncludeDlc,
     storefronts,
     toggleStorefront,
     storefrontKeys: Storefronts.keys
