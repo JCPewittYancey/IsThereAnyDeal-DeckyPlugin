@@ -88,12 +88,16 @@ const PriceComparison = () => {
     }}
     
     style={{
-      width: 420,
+      // Same right edge as the original 420px centered bar; extra width grows to the left only
+      boxSizing: "border-box",
+      minWidth: 420,
+      width: "max-content",
+      maxWidth: "calc(50% + 194px)",
       display: "flex",
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      flexWrap: "wrap",
+      flexWrap: "nowrap",
       paddingLeft: 16,
       paddingRight: 16,
       paddingTop: 7,
@@ -102,16 +106,17 @@ const PriceComparison = () => {
       zIndex: 7002, // volume bar is 7000
       position: "fixed",
       bottom: 0, // position at the bottom of the screen
-      left: '50%', // position at the middle of the screen
-      transform: `translateX(-50%) translateY(${isVisible ? 0 : 100}%)`, // center the div and move it up or down based on appId
+      right: "calc(50% - 210px)", // right edge where the original centered 420px bar ended
+      transform: `translateY(${isVisible ? 0 : 100}%)`, // slide up or down based on appId
       transition: "transform 0.22s cubic-bezier(0, 0.73, 0.48, 1)",
     }}>
       {editionLine && (
-        <div style={{ width: "100%", textAlign: "center", fontSize: "0.85em", opacity: 0.8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <span style={{ flexShrink: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", opacity: 0.8 }}>
           {editionLine}
-        </div>
+        </span>
       )}
-      <div style={{ textAlign: "center" }}>{priceLine}{counter}</div>
+      {editionLine && <span style={{ flexShrink: 0, opacity: 0.8, margin: "0 0.5em" }}>·</span>}
+      <span style={{ flexShrink: 0, whiteSpace: "nowrap" }}>{priceLine}{counter}</span>
     </div> 
   )
   
