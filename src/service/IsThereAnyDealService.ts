@@ -19,6 +19,51 @@ interface ServerResponseResult {
     body: string
 }
 
+/** One purchase option on a Steam store page (base game, Deluxe Edition, ...). */
+export interface Edition {
+    /** Name as Steam shows it, without the price */
+    name: string
+    /** Steam package (sub) ID, or null for the app itself */
+    packageId: number | null
+    /** IsThereAnyDeal game ID, or null when ITAD does not track this edition */
+    itadId: string | null
+}
+
+/** What the price bar shows for one edition. */
+export interface EditionPrice {
+    edition: Edition
+    deal: Deal | null
+    /** Set when there is no deal to show: "not tracked", "no deals found", ... */
+    message: string | null
+}
+
+interface SteamSub {
+    packageid: number
+    option_text?: string
+    is_free_license?: boolean
+}
+
+interface SteamPackageGroup {
+    subs?: SteamSub[]
+    is_recurring_subscription?: string | boolean
+}
+
+const STEAM_SHOP_ID_ITAD = 61
+
+/**
+ * Turns Steam's option_text into an edition name. Examples of the raw value:
+ *   'Flintlock: The Siege of Dawn - <span class="discount_original_price">$39.99</span> $9.99'
+ *   'Flintlock – Deluxe Edition - $44.99'
+ */
+export function editionNameFromOptionText(optionText: string): string {
+    let text = optionText.replace(/<span[^>]*discount_original_price[^>]*>[\s\S]*?<\/span>/gi, "")
+    text = text.replace(/<[^>]+>/g, "")
+    text = text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ")
+    const lastSeparator = text.lastIndexOf(" - ")
+    if (lastSeparator > 0) text = text.slice(0, lastSeparator)
+    return text.replace(/\s+/g, " ").trim()
+}
+
 export let isThereAnyDealService: IsThereAnyDealService
 
 export class IsThereAnyDealService {
@@ -61,14 +106,22 @@ export class IsThereAnyDealService {
   }
 
 
-  public getBestDealForGameId = async (gameId: string): Promise<Deal> => { 
-    
+  public getBestDealForGameId = async (gameId: string): Promise<Deal> => {
+    const deals = await this.getBestDealsForGameIds([gameId])
+    const deal = deals.get(gameId)
+    if (!deal) throw new Error("No deals found")
+    return deal
+  }
+
+  /** Best deal per ITAD game ID, in one request. Games without an allowed deal are left out. */
+  public getBestDealsForGameIds = async (gameIds: string[]): Promise<Map<string, Deal>> => {
+    const result = new Map<string, Deal>()
+    if (gameIds.length === 0) return result
+
     const country: string = await SETTINGS.load(Setting.COUNTRY)
     const allowVouchersInPrices = await SETTINGS.load(Setting.ALLOW_VOUCHERS_IN_PRICES)
-    
-    // Use the new gameId to fetch the best deal for it
 
-    const serverResponseDeals: ServerResponse<ServerResponseResult> = 
+    const serverResponseDeals: ServerResponse<ServerResponseResult> =
         await this.serverAPI.fetchNoCors<ServerResponseResult>(
         `https://api.isthereanydeal.com/games/prices/v2?key=${atob(atob(this.notWhatYouThinkItIs))}&country=${country}&nondeals=true&vouchers=${allowVouchersInPrices}`,
         {
@@ -77,48 +130,153 @@ export class IsThereAnyDealService {
                 'Content-Type': 'application/json',
             },
             //@ts-ignore
-            json: [gameId],
+            json: gameIds,
         }
     );
-    
 
     if(!serverResponseDeals.success) throw new Error("IsThereAnyDeal is unavailable")
     const dealResponse: DealResponse[] = JSON.parse(serverResponseDeals.result.body)
-    if(dealResponse.length <= 0  || dealResponse[0].deals.length <= 0 ) throw new Error("No deals found")
-    
 
     const enabledIds = await Storefronts.getEnabledStorefronts().then(storefronts => new Set(storefronts.map(key => Storefronts.meta[key].id)));
 
-    let lowestPrice = Infinity;
+    for (const game of dealResponse) {
+        const best = this.pickBestDeal(game.deals ?? [], enabledIds)
+        if (best) result.set(game.id, best)
+    }
+    return result
+  }
+
+  /** Lowest allowed price; if Steam ties with the lowest, prefer Steam. */
+  private pickBestDeal(deals: Deal[], enabledIds: Set<number>): Deal | null {
     let lowestPriceDeal: Deal | null = null;
     let steamDeal: Deal | null = null;
     const STEAM_SHOP_ID = Storefronts.meta.Steam.id;
 
-    // Iterate over all deals to find the one with the lowest price, but only consider allowed storefronts
-    for (const deal of dealResponse[0].deals) {
-        // store steamDeal regardless for tie-break logic, because if the lowest price is the same as on Steam then we want to show the steam deal
-        if(deal.shop.id === STEAM_SHOP_ID){
+    for (const deal of deals) {
+        // store steamDeal regardless for tie-break logic
+        if (deal.shop.id === STEAM_SHOP_ID) {
             steamDeal = deal
         }
-
-        if (!this.isDealAllowed(deal, enabledIds))  {
+        if (!this.isDealAllowed(deal, enabledIds)) {
             continue
         }
-
-        if (deal.price.amount < lowestPrice) {
-            lowestPrice = deal.price.amount;
+        if (!lowestPriceDeal || deal.price.amount < lowestPriceDeal.price.amount) {
             lowestPriceDeal = deal;
         }
     }
 
-    // Check if a deal with the lowest price was found
-    if (!lowestPriceDeal) throw new Error("No deals found")
-    
-    // Check if the lowestPriceDeal is the same price as on Steam if so return the steamdeal
-    if(steamDeal && steamDeal.price.amount === lowestPriceDeal.price.amount)  {
+    if (!lowestPriceDeal) return null
+    if (steamDeal && steamDeal.price.amount === lowestPriceDeal.price.amount) {
         return steamDeal
     }
     return lowestPriceDeal
+  }
+
+  /**
+   * The editions sold on a Steam store page, each matched to its IsThereAnyDeal game.
+   * Falls back to just the app when Steam lists no purchase options.
+   */
+  public getEditionsForSteamAppId = async (appId: string): Promise<Edition[]> => {
+    const cacheKey = "steamAppIdToEditions-" + appId
+    const cached = await CACHE.loadValue(cacheKey)
+    if (cached) return cached
+
+    const country: string = (await SETTINGS.load(Setting.COUNTRY)) || "US"
+    const editions: Edition[] = []
+
+    // 1. Purchase options from Steam
+    try {
+      const steamResponse: ServerResponse<ServerResponseResult> =
+        await this.serverAPI.fetchNoCors<ServerResponseResult>(
+          `https://store.steampowered.com/api/appdetails?appids=${encodeURIComponent(appId)}&cc=${encodeURIComponent(country.toLowerCase())}`,
+          { method: 'GET' }
+        )
+      if (steamResponse.success) {
+        const body = JSON.parse(steamResponse.result.body)
+        const data = body?.[appId]?.success ? body[appId].data : null
+        const groups: SteamPackageGroup[] = data?.package_groups ?? []
+        const seenPackages = new Set<number>()
+        for (const group of groups) {
+          const recurring = group.is_recurring_subscription === true || group.is_recurring_subscription === "true"
+          if (recurring) continue
+          for (const sub of group.subs ?? []) {
+            if (sub.is_free_license || seenPackages.has(sub.packageid)) continue
+            seenPackages.add(sub.packageid)
+            const name = editionNameFromOptionText(sub.option_text ?? "") || data?.name || `Package ${sub.packageid}`
+            editions.push({ name, packageId: sub.packageid, itadId: null })
+          }
+        }
+        if (editions.length === 0 && data?.name) {
+          editions.push({ name: data.name, packageId: null, itadId: null })
+        }
+      }
+    } catch (e) {
+      // Steam lookup failed; fall back to the app alone below
+    }
+
+    // 2. Match the app and every package to IsThereAnyDeal in one request
+    const shopIds = ["app/" + appId, ...editions.filter(e => e.packageId !== null).map(e => "sub/" + e.packageId)]
+    let mapping: Record<string, string | null> = {}
+    try {
+      const lookupResponse: ServerResponse<ServerResponseResult> =
+        await this.serverAPI.fetchNoCors<ServerResponseResult>(
+          `https://api.isthereanydeal.com/lookup/id/shop/${STEAM_SHOP_ID_ITAD}/v1?key=${atob(atob(this.notWhatYouThinkItIs))}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            //@ts-ignore
+            json: shopIds,
+          }
+        )
+      if (lookupResponse.success) mapping = JSON.parse(lookupResponse.result.body) ?? {}
+    } catch (e) {
+      mapping = {}
+    }
+
+    const appItadId = mapping["app/" + appId] ?? null
+    if (editions.length === 0) {
+      // No purchase options from Steam: behave like the original single-price plugin
+      if (appItadId) {
+        editions.push({ name: "", packageId: null, itadId: appItadId })
+      } else {
+        const game = await this.getIsThereAnyDealGameFromSteamAppId(appId)
+        editions.push({ name: game.title, packageId: null, itadId: game.id })
+      }
+    } else {
+      for (const edition of editions) {
+        edition.itadId = edition.packageId === null ? appItadId : (mapping["sub/" + edition.packageId] ?? null)
+      }
+      // A package of the base game often maps to the same ITAD entry as the app: keep the first only
+      const seen = new Set<string>()
+      const deduped: Edition[] = []
+      for (const edition of editions) {
+        if (edition.itadId && seen.has(edition.itadId)) continue
+        if (edition.itadId) seen.add(edition.itadId)
+        deduped.push(edition)
+      }
+      // If Steam's base package isn't mapped but the app is, the first option is the base game
+      if (deduped.length > 0 && !deduped[0].itadId && appItadId && !seen.has(appItadId)) {
+        deduped[0].itadId = appItadId
+      }
+      // Base game (the app's own ITAD entry) first
+      deduped.sort((a, b) => Number(b.itadId === appItadId && !!appItadId) - Number(a.itadId === appItadId && !!appItadId))
+      editions.splice(0, editions.length, ...deduped)
+    }
+
+    CACHE.setValue(cacheKey, editions)
+    return editions
+  }
+
+  /** Editions with their best deal, in display order. */
+  public getEditionPrices = async (appId: string): Promise<EditionPrice[]> => {
+    const editions = await this.getEditionsForSteamAppId(appId)
+    const ids = editions.map(e => e.itadId).filter((id): id is string => !!id)
+    const deals = await this.getBestDealsForGameIds(ids)
+    return editions.map(edition => {
+      if (!edition.itadId) return { edition, deal: null, message: "not tracked by IsThereAnyDeal" }
+      const deal = deals.get(edition.itadId) ?? null
+      return { edition, deal, message: deal ? null : "no deals found" }
+    })
   }
 
     /**

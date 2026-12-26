@@ -1,13 +1,27 @@
 import { Navigation, staticClasses } from 'decky-frontend-lib';
 import { useEffect, useState } from 'react'
 import { isThereAnyDealService } from '../service/IsThereAnyDealService';
-import { Game } from '../models/Game';
+import { EditionPrice } from '../service/IsThereAnyDealService';
 import { CACHE } from '../utils/Cache';
 import { SETTINGS, Setting } from '../utils/Settings';
 
+/** How long each edition stays on screen when a page sells several */
+const ROTATE_MS = 4000
+
+function formatPrice(price: EditionPrice, multiple: boolean): string {
+  if (!price.deal) {
+    // Single edition: same wording as the original plugin
+    if (!multiple) return price.message === "no deals found" ? "No deals found" : "Game does not exist on IsThereAnyDeal"
+    return `${price.edition.name}: ${price.message}`
+  }
+  const { shop, price: amount } = price.deal
+  return `Lowest price on ${shop.name}: ${amount.currency} ${amount.amount}`
+}
+
 const PriceComparison = () => {
-  const [appId, setAppid] = useState()
-  const [game, setGame] = useState<Game>()
+  const [appId, setAppid] = useState<string>()
+  const [prices, setPrices] = useState<EditionPrice[]>([])
+  const [index, setIndex] = useState(0)
   const [label, setLabel] = useState("")
   const [isVisible, setIsVisible] = useState(false)
   const [paddingBottom, setPaddingBottom] = useState(SETTINGS.defaults.paddingBottom)
@@ -22,48 +36,55 @@ const PriceComparison = () => {
     loadAppId();
     CACHE.subscribe("PriceComparison", loadAppId);
 
-
-
-
     return () => {
       CACHE.unsubscribe("PriceComparison");
     };
   }, []);
 
+  // Look up every edition on the page when the game changes
   useEffect(() => {
-    if(appId){
-      isThereAnyDealService.getIsThereAnyDealGameFromSteamAppId(appId).then((game) => {
-        isThereAnyDealService.getBestDealForGameId(game.id).then((deal) => {
-          const price = deal.price;
-          const store = deal.shop.name;
-
-          // Return the result
-          setLabel(`Lowest price on ${store}: ${price.currency} ${price.amount}`);
-          setIsVisible(true)
-        }).catch((error: Error) => {
-          setLabel(error.message)
-          setIsVisible(true)
-        })
-        setGame(game)
+    let cancelled = false
+    setPrices([])
+    setIndex(0)
+    if (!appId) {
+      setIsVisible(false)
+      return
+    }
+    isThereAnyDealService.getEditionPrices(appId)
+      .then((result) => {
+        if (cancelled) return
+        if (result.length === 0) throw new Error("No deals found")
+        setPrices(result)
+        setIsVisible(true)
       })
       .catch((error: Error) => {
+        if (cancelled) return
+        setPrices([])
         setLabel(error.message)
         setIsVisible(true)
       })
-    }
-    else setIsVisible(false)
+    return () => { cancelled = true }
   }, [appId])
 
-  
+  // Rotate through the editions, base game first
+  useEffect(() => {
+    if (prices.length <= 1) return
+    const timer = setInterval(() => setIndex((i) => (i + 1) % prices.length), ROTATE_MS)
+    return () => clearInterval(timer)
+  }, [prices])
 
+  const current: EditionPrice | undefined = prices[index]
+  const multiple = prices.length > 1
+  const editionLine = current && multiple && current.deal ? current.edition.name : ""
+  const priceLine = current ? formatPrice(current, multiple) : label
+  const counter = multiple ? ` (${index + 1}/${prices.length})` : ""
+  
   return (
     <div
     className={staticClasses.PanelSectionTitle}
 
     onClick={async () => {
-      game && Navigation.NavigateToExternalWeb(
-        `https://isthereanydeal.com/game/${game.slug}/info/`
-      )
+      current?.deal?.url && Navigation.NavigateToExternalWeb(current.deal.url)
     }}
     
     style={{
@@ -85,7 +106,12 @@ const PriceComparison = () => {
       transform: `translateX(-50%) translateY(${isVisible ? 0 : 100}%)`, // center the div and move it up or down based on appId
       transition: "transform 0.22s cubic-bezier(0, 0.73, 0.48, 1)",
     }}>
-      {label}
+      {editionLine && (
+        <div style={{ width: "100%", textAlign: "center", fontSize: "0.85em", opacity: 0.8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {editionLine}
+        </div>
+      )}
+      <div style={{ textAlign: "center" }}>{priceLine}{counter}</div>
     </div> 
   )
   
