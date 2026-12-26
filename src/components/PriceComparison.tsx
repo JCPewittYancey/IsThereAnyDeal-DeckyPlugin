@@ -121,11 +121,11 @@ const PriceComparison = () => {
     }}
     
     style={{
-      // Same right edge as the original 420px centered bar; extra width grows to the left only
+      // Right edge fixed just left of the footer button hints; extra width grows to the left only
       boxSizing: "border-box",
       minWidth: 420,
       width: "max-content",
-      maxWidth: "calc(50% + 194px)",
+      maxWidth: "calc(50% + 162px)",
       display: "flex",
       flexDirection: "row",
       alignItems: "center",
@@ -139,7 +139,7 @@ const PriceComparison = () => {
       zIndex: 7002, // volume bar is 7000
       position: "fixed",
       bottom: 0, // position at the bottom of the screen
-      right: "calc(50% - 210px)", // right edge where the original centered 420px bar ended
+      right: "calc(50% - 178px)", // 32px left of where the original centered 420px bar ended, clear of the button hints
       transform: `translateY(${isVisible ? 0 : 100}%)`, // slide up or down based on appId
       transition: "transform 0.22s cubic-bezier(0, 0.73, 0.48, 1)",
     }}>
