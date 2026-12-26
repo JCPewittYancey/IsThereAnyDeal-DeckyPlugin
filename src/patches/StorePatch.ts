@@ -1,204 +1,155 @@
-import { ServerAPI, findModuleChild } from "decky-frontend-lib"
+import { ServerAPI } from "decky-frontend-lib"
 import { CACHE } from "../utils/Cache"
 
-type Tab = {
-    description: string
-    devtoolsFrontendUrl: string
-    id: string
-    title: string
-    type: 'page'
-    url: string
-    webSocketDebuggerUrl: string
+
+/*
+ * Works out which game's store page is open, so PriceComparison can show its deal.
+ *
+ * The old version asked Steam's CEF debugger (localhost:8080/json) for a tab whose
+ * URL contained store.steampowered.com. Since late 2026 SteamOS no longer lists the
+ * store under that URL (it reports https://steamloopback.host/index.html), so the
+ * plugin never found a store page. See issues #20 and #22.
+ *
+ * This version listens to Steam's own store browser instead:
+ * SteamUIStore.WindowStore.GamepadUIMainWindowInstance.m_StoreBrowser exposes
+ * StartLoadingCallbacks and FinishedRequestCallbacks, which are called with the
+ * real store URL first on every navigation (links, steam://openurl, Back).
+ * Approach taken from Unifideck's store ribbon, verified on-device 2026-10-02.
+ *
+ * Steam creates the store browser lazily and rebuilds it (and the window) after a
+ * UI restart, so a once-a-second check re-attaches when either object changes.
+ */
+
+type CallbackList<Args extends unknown[]> = {
+    Register: (callback: (...args: Args) => void) => { Unregister: () => void }
 }
 
-type Info = {
-    hash: string
-    key: string
-    pathname: string
-    search: string
-    state: { force: number; url: string }
+type StoreBrowser = {
+    m_URL?: string
+    FinishedRequestCallbacks?: CallbackList<[string, string]>
+    StartLoadingCallbacks?: CallbackList<[string, boolean]>
 }
 
-const History: {
-    listen: (callback: (info: Info) => void) => () => void;
-    location?: Info;
-} = findModuleChild((m) => {
-    if (typeof m !== 'object') return undefined
-    for (const prop in m) {
-        if (m[prop]?.m_history) return m[prop].m_history
+type RouterHistory = {
+    location?: { pathname?: string }
+    listen?: (listener: (update: unknown) => void) => (() => void) | undefined
+}
+
+type MainWindow = {
+    m_StoreBrowser?: StoreBrowser
+    m_history?: RouterHistory
+}
+
+const STORE_ROUTE = "/steamweb"
+const STORE_APP_URL_RE = /^https:\/\/store\.steampowered\.com\/app\/(\d+)(?:[/?#]|$)/
+const ATTACH_CHECK_MS = 1000
+
+function mainWindow(): MainWindow | undefined {
+    try {
+        return (window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance ?? undefined
+    } catch {
+        return undefined
     }
-})
+}
 
-export function patchStore(serverApi: ServerAPI): () => void {
-    if (!History || !History.listen) {
-        return () => { CACHE.setValue(CACHE.APP_ID_KEY, ""); };
-    }
+function pathnameOf(update: unknown): string {
+    const u = update as { pathname?: string; location?: { pathname?: string } } | undefined
+    return u?.location?.pathname ?? u?.pathname ?? ""
+}
 
-    let storeWebSocket: WebSocket | null = null;
-    let retryTimer: NodeJS.Timeout | null = null;
+function appIdFromUrl(url: unknown): string {
+    if (typeof url !== "string") return ""
+    const match = STORE_APP_URL_RE.exec(url)
+    return match ? match[1] : ""
+}
 
-    // State flag to track if we are in the store.
-    // This helps prevent race conditions where a WS message arrives after we left.
-    let isStoreMounted = false;
+// serverApi is kept in the signature so index.tsx does not change.
+export function patchStore(_serverApi: ServerAPI): () => void {
+    let win: MainWindow | undefined
+    let browser: StoreBrowser | undefined
+    let registrations: Array<{ Unregister: () => void }> = []
+    let stopHistoryListener: (() => void) | undefined
+    let inStore = false
 
-    // Disconnect/teardown helper
-    const disconnectStoreDebugger = () => {
-        isStoreMounted = false; // Mark as inactive immediately
+    const setAppId = (appId: string) => CACHE.setValue(CACHE.APP_ID_KEY, appId)
 
-        if (storeWebSocket) {
-            // Remove listeners to prevent any pending messages from firing
-            storeWebSocket.onopen = null;
-            storeWebSocket.onmessage = null;
-            storeWebSocket.onclose = null;
-            storeWebSocket.close();
-            storeWebSocket = null;
+    const onStoreNavigate = (url: unknown) => {
+        // Ignore late callbacks after leaving the store, so the bar never shows elsewhere
+        if (!inStore) {
+            setAppId("")
+            return
         }
-        if (retryTimer) {
-            clearTimeout(retryTimer);
-            retryTimer = null;
-        }
-        // Force clear the cache
-        CACHE.setValue(CACHE.APP_ID_KEY, "");
-    };
-
-    const updateAppIdFromUrl = (url: string) => {
-        // Guard: If we've already left the store view, do not update the url, as it may cause the PriceComparison component to render on none store screens
-        if (!isStoreMounted) {
-            CACHE.setValue(CACHE.APP_ID_KEY, "");
-            return;
-        }
-
-        if (url.includes('https://isthereanydeal.com')) {
-            CACHE.setValue(CACHE.APP_ID_KEY, "");
-            return;
-        }
-
-        if (!url.includes('https://store.steampowered.com')) {
-            CACHE.setValue(CACHE.APP_ID_KEY, "");
-            return;
-        }
-
-        const appId = url.match(/\/app\/([\d]+)\/?/)?.[1];
-        CACHE.setValue(CACHE.APP_ID_KEY, appId ?? "");
-    };
-
-    const connectToStoreDebugger = async (retries = 3) => {
-        // Stop if we navigated away during the async wait
-        if (!isStoreMounted) {
-            CACHE.setValue(CACHE.APP_ID_KEY, "");
-            return;
-        }
-
-        try {
-            // 1. Fetch the tabs
-            const response = await serverApi.fetchNoCors<{ body: string }>('http://localhost:8080/json');
-            if (!response.success) {
-                if (retries > 0 && isStoreMounted) {
-                    retryTimer = setTimeout(() => connectToStoreDebugger(retries - 1), 1000);
-                    return;
-                }
-                CACHE.setValue(CACHE.APP_ID_KEY, "");
-                return;
-            }
-
-            const tabs: Tab[] = JSON.parse(response.result.body) || [];
-            const storeTab = tabs.find((tab) => tab.url.includes('https://store.steampowered.com'));
-
-            // Early return if no store tab / websocket
-            if (!storeTab || !storeTab.webSocketDebuggerUrl) {
-                if (retries > 0 && isStoreMounted) {
-                    retryTimer = setTimeout(() => connectToStoreDebugger(retries - 1), 1000);
-                    return;
-                }
-                CACHE.setValue(CACHE.APP_ID_KEY, "");
-                return;
-            }
-
-            // 2. Update the appId from the current URL
-            updateAppIdFromUrl(storeTab.url);
-
-            // 3. Connect to the websocket debugger to listen for navigation events
-            if (storeWebSocket) {
-                storeWebSocket.close();
-            }
-            storeWebSocket = new WebSocket(storeTab.webSocketDebuggerUrl);
-
-            storeWebSocket.onopen = () => {
-                if (!isStoreMounted) {
-                    storeWebSocket?.close();
-                    CACHE.setValue(CACHE.APP_ID_KEY, "");
-                    return;
-                }
-                storeWebSocket?.send(JSON.stringify({ id: 1, method: "Page.enable" }));
-            };
-
-            storeWebSocket.onmessage = (event) => {
-                if (!isStoreMounted) {
-                    CACHE.setValue(CACHE.APP_ID_KEY, "");
-                    return; // Ignore messages if we aren't in the store view
-                }
-
-                try {
-                    const data = JSON.parse(event.data);
-                    // If a page navigation event is received, update the appId from the url
-                    if (data.method === "Page.frameNavigated" && data.params?.frame?.url) {
-                        updateAppIdFromUrl(data.params.frame.url);
-                    }
-                } catch (e) {
-                    CACHE.setValue(CACHE.APP_ID_KEY, "");
-                }
-            };
-
-            storeWebSocket.onclose = () => {
-                if (isStoreMounted) {
-                    CACHE.setValue(CACHE.APP_ID_KEY, "");
-                }
-            }
-
-        } catch (e) {
-            if (retries > 0 && isStoreMounted) {
-                retryTimer = setTimeout(() => connectToStoreDebugger(retries - 1), 1000);
-                return;
-            }
-            CACHE.setValue(CACHE.APP_ID_KEY, "");
-            return;
-        }
-    };
-
-    // Central handler for routing state changes
-    const handleLocationChange = (pathname: string) => {
-        if (pathname === '/steamweb') {
-            // Set a small timeout to make sure the store tab url is updated after the navigation,
-            // e.g. when going from the library to the store, a game's store page might still be loaded but then steamOS immediately navigates to the front page causing some weird timing issues.
-            setTimeout(() => {
-                if (!isStoreMounted) {
-                    isStoreMounted = true;
-                    connectToStoreDebugger();
-                }
-            },1000)
-
-        }
-        else {
-            if (isStoreMounted) {
-                disconnectStoreDebugger();
-            }
-        }
-    };
-
-    // Listen to steamdeck router events, for example, fires when a user navigates from the library screen to the store screen.
-    const stopHistoryListener = History.listen((info) => {
-        handleLocationChange(info.pathname);
-    });
-
-
-    // Initial Check
-    if (History.location) {
-        handleLocationChange(History.location.pathname);
+        setAppId(appIdFromUrl(url))
     }
 
-    // Return the teardown function
+    const unregisterBrowser = () => {
+        for (const registration of registrations) {
+            try { registration.Unregister() } catch { /* browser already gone */ }
+        }
+        registrations = []
+        browser = undefined
+    }
+
+    const ensureBrowserRegistered = () => {
+        const next = win?.m_StoreBrowser
+        if (!next || next === browser) return
+        unregisterBrowser()
+        browser = next
+
+        if (typeof next.StartLoadingCallbacks?.Register === "function") {
+            registrations.push(next.StartLoadingCallbacks.Register((url) => onStoreNavigate(url)))
+        }
+        if (typeof next.FinishedRequestCallbacks?.Register === "function") {
+            registrations.push(next.FinishedRequestCallbacks.Register((url) => onStoreNavigate(url)))
+        }
+        if (registrations.length === 0) {
+            console.warn("[IsThereAnyDeal] Steam's store browser has no navigation callbacks; store detection is off")
+        }
+        // A store page that was already open before we registered
+        if (inStore) onStoreNavigate(next.m_URL)
+    }
+
+    const onRoute = (pathname: string) => {
+        if (pathname.startsWith(STORE_ROUTE)) {
+            inStore = true
+            ensureBrowserRegistered()
+            onStoreNavigate(browser?.m_URL)
+        } else {
+            inStore = false
+            setAppId("")
+        }
+    }
+
+    const ensureAttached = () => {
+        const current = mainWindow()
+        if (!current) return
+        if (current !== win) {
+            stopHistoryListener?.()
+            stopHistoryListener = undefined
+            unregisterBrowser()
+            win = current
+            const history = current.m_history
+            if (typeof history?.listen === "function") {
+                stopHistoryListener = history.listen((update) => onRoute(pathnameOf(update))) ?? undefined
+            }
+            onRoute(history?.location?.pathname ?? "")
+        }
+        else if (!stopHistoryListener) {
+            // No history listener available: fall back to polling the route
+            const pathname = current.m_history?.location?.pathname ?? ""
+            if (pathname.startsWith(STORE_ROUTE) !== inStore) onRoute(pathname)
+        }
+        ensureBrowserRegistered()
+    }
+
+    ensureAttached()
+    const watchdog = setInterval(ensureAttached, ATTACH_CHECK_MS)
+
     return () => {
-        disconnectStoreDebugger();
-        stopHistoryListener();
-    };
+        clearInterval(watchdog)
+        stopHistoryListener?.()
+        unregisterBrowser()
+        inStore = false
+        setAppId("")
+    }
 }
