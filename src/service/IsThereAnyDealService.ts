@@ -86,6 +86,9 @@ interface SteamPackageGroup {
 
 const STEAM_SHOP_ID_ITAD = 61
 
+/** Packages Steam lists on store pages that aren't for personal purchase (e.g. internet cafés). */
+const NON_CONSUMER_PACKAGE_RE = /\bcommercial\s+licen[cs]e\b/i
+
 /**
  * Turns Steam's option_text into an edition name. Examples of the raw value:
  *   'Flintlock: The Siege of Dawn - <span class="discount_original_price">$39.99</span> $9.99'
@@ -355,6 +358,7 @@ export class IsThereAnyDealService {
           if (sub.is_free_license || seenPackages.has(sub.packageid)) continue
           seenPackages.add(sub.packageid)
           const name = editionNameFromOptionText(sub.option_text ?? "") || data.name || `Package ${sub.packageid}`
+          if (NON_CONSUMER_PACKAGE_RE.test(name)) continue
           editions.push({ name, packageId: sub.packageid, itadId: null })
         }
       }
