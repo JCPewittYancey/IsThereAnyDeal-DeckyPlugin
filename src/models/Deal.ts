@@ -37,4 +37,10 @@ export interface Deal {
     timestamp: string;
     expiry: string | null;
     url: string;
+    /** Added by the plugin: lowest price ever among the stores the user allows */
+    lowestEver?: {
+        amount: number;
+        amountInt: number;
+        currency: string;
+    } | null;
 }

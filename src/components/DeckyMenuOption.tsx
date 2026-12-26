@@ -4,6 +4,7 @@ import { countries } from '../models/Country';
 import {SiGithub} from "react-icons/si";
 import PanelSocialButton from "./PanelSocialButton";
 import DlcSalesSection from "./DlcSalesSection";
+import { PRICE_DISPLAY_OPTIONS, PriceDisplay } from "../utils/formatDeal";
 
 const DeckyMenuOption = () => {
   const {
@@ -19,8 +20,12 @@ const DeckyMenuOption = () => {
     toggleStorefront,
     storefrontKeys,
     includeDlc,
-    saveIncludeDlc
+    saveIncludeDlc,
+    priceDisplay,
+    savePriceDisplay
   } = useSettings();
+
+  const priceDisplayOptions = PRICE_DISPLAY_OPTIONS.map((option, index) => ({ data: index, label: option.label, value: option.value }))
 
   const countryOptions = countries.map((country, index) => ({
     data: index,
@@ -39,7 +44,7 @@ const DeckyMenuOption = () => {
 
   return (
     <>
-        <DlcSalesSection enabled={includeDlc} />
+        <DlcSalesSection enabled={includeDlc} display={priceDisplay as PriceDisplay} />
         <PanelSection title="Settings">
           <PanelSectionRow>
             <DropdownItem 
@@ -82,6 +87,13 @@ const DeckyMenuOption = () => {
             ))}
         </PanelSection>
         <PanelSection title='Customization'>
+          <DropdownItem
+            label="Price to show"
+            description="Today's lowest price, the lowest price ever, or both"
+            rgOptions={priceDisplayOptions}
+            selectedOption={priceDisplayOptions.find(option => option.value === priceDisplay)?.data ?? 0}
+            onChange={(option) => savePriceDisplay(priceDisplayOptions[option.data as number]?.value ?? "both")}
+          ></DropdownItem>
           <DropdownItem 
             label="Font Size"
             rgOptions={fontSizeOptions} 

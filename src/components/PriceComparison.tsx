@@ -4,6 +4,7 @@ import { isThereAnyDealService } from '../service/IsThereAnyDealService';
 import { EditionPrice, DlcSale } from '../service/IsThereAnyDealService';
 import { CACHE } from '../utils/Cache';
 import { SETTINGS, Setting } from '../utils/Settings';
+import { formatDeal, PriceDisplay } from '../utils/formatDeal';
 
 /** How long each edition stays on screen when a page sells several */
 const ROTATE_MS = 4000
@@ -14,14 +15,13 @@ type BarItem =
   | { kind: "edition"; price: EditionPrice }
   | { kind: "dlc"; sale: DlcSale }
 
-function formatPrice(price: EditionPrice, multiple: boolean): string {
+function formatPrice(price: EditionPrice, multiple: boolean, display: PriceDisplay): string {
   if (!price.deal) {
     // Single edition: same wording as the original plugin
     if (!multiple) return price.message === "no deals found" ? "No deals found" : "Game does not exist on IsThereAnyDeal"
     return `${price.edition.name}: ${price.message}`
   }
-  const { shop, price: amount } = price.deal
-  return `Lowest price on ${shop.name}: ${amount.currency} ${amount.amount}`
+  return formatDeal(price.deal, display)
 }
 
 const PriceComparison = () => {
@@ -32,12 +32,14 @@ const PriceComparison = () => {
   const [isVisible, setIsVisible] = useState(false)
   const [paddingBottom, setPaddingBottom] = useState(SETTINGS.defaults.paddingBottom)
   const [fontSize, setFontSize] = useState(SETTINGS.defaults.fontSize)
+  const [display, setDisplay] = useState<PriceDisplay>(SETTINGS.defaults.priceDisplay)
 
   useEffect(() => {
     function loadAppId() {
       CACHE.loadValue(CACHE.APP_ID_KEY).then(setAppid);
       SETTINGS.load(Setting.PADDING_BOTTOM).then(setPaddingBottom)
       SETTINGS.load(Setting.FONTSIZE).then(setFontSize)
+      SETTINGS.load(Setting.PRICE_DISPLAY).then((v) => v && setDisplay(v))
     }
     loadAppId();
     CACHE.subscribe("PriceComparison", loadAppId);
@@ -61,7 +63,7 @@ const PriceComparison = () => {
       if ((await SETTINGS.load(Setting.INCLUDE_DLC)) === false) return
       const sales = await isThereAnyDealService.getDlcSales(appId)
       if (cancelled || sales.length === 0) return
-      const named = await isThereAnyDealService.getDlcNames(sales.slice(0, MAX_DLC_IN_BAR))
+      const named = await isThereAnyDealService.getDlcNames(sales.slice(0, MAX_DLC_IN_BAR), appId)
       if (cancelled) return
       setPrices([
         ...editionPrices.map((price): BarItem => ({ kind: "edition", price })),
@@ -102,10 +104,10 @@ const PriceComparison = () => {
   let priceLine = label
   if (current) {
     editionLine = multiple && current.deal ? current.edition.name : ""
-    priceLine = formatPrice(current, editionCount > 1 || multiple)
+    priceLine = formatPrice(current, editionCount > 1 || multiple, display)
   } else if (sale) {
     editionLine = `DLC: ${sale.name ?? sale.steamAppId}`
-    priceLine = `Lowest price on ${sale.deal.shop.name}: ${sale.deal.price.currency} ${sale.deal.price.amount} (-${sale.deal.cut}%)`
+    priceLine = formatDeal(sale.deal, display, true)
   }
   const counter = multiple ? ` (${index + 1}/${prices.length})` : ""
   

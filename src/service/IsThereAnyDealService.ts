@@ -5,9 +5,36 @@ import { SETTINGS, Setting } from "../utils/Settings";
 import Storefronts from "../models/Storefront";
 import { CACHE } from "../utils/Cache";
 
+type Price = { amount: number; amountInt: number; currency: string }
+
 interface DealResponse {
     id: string;
     deals: Deal[];
+    historyLow?: { all?: Price | null; y1?: Price | null; m3?: Price | null } | null;
+}
+
+function normalizeForCompare(text: string): string {
+    // Length-preserving: one character in, one character out
+    return text.toLowerCase().replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u2013\u2014\u2012]/g, "-")
+}
+
+/**
+ * Drops the base game's name from the front of a DLC title:
+ *   ("Cities: Skylines - 90's Pop Radio", "Cities: Skylines") -> "90's Pop Radio"
+ * Leaves the title alone when it doesn't start with the game name.
+ */
+export function stripBaseGameName(title: string, baseName: string | undefined): string {
+    const clean = title.replace(/[\u2122\u00ae\u00a9]/g, "").trim()
+    const base = (baseName ?? "").replace(/[\u2122\u00ae\u00a9]/g, "").trim()
+    if (!base) return clean
+    const t = normalizeForCompare(clean)
+    const b = normalizeForCompare(base)
+    if (!t.startsWith(b)) return clean
+    const rest = clean.slice(base.length)
+    const separator = rest.match(/^\s*[-:|–—]+\s*/)
+    if (!separator) return clean // e.g. "Cities: Skylines II" is not a DLC of "Cities: Skylines"
+    const stripped = rest.slice(separator[0].length).trim()
+    return stripped || clean
 }
 
 interface GameResponse {
@@ -150,7 +177,15 @@ export class IsThereAnyDealService {
 
     for (const game of dealResponse) {
         const best = this.pickBestDeal(game.deals ?? [], enabledIds)
-        if (best) result.set(game.id, best)
+        if (!best) continue
+        // Historical low among allowed stores; ITAD's overall low as a fallback
+        let low: Price | null = null
+        for (const deal of game.deals ?? []) {
+            if (!this.isDealAllowed(deal, enabledIds) || !deal.storeLow) continue
+            if (!low || deal.storeLow.amount < low.amount) low = deal.storeLow
+        }
+        best.lowestEver = low ?? game.historyLow?.all ?? null
+        result.set(game.id, best)
     }
     return result
   }
@@ -275,7 +310,8 @@ export class IsThereAnyDealService {
   }
 
   /** Fills in DLC names from IsThereAnyDeal, a few requests at a time, cached per game. */
-  public getDlcNames = async (sales: DlcSale[]): Promise<DlcSale[]> => {
+  public getDlcNames = async (sales: DlcSale[], baseAppId?: string): Promise<DlcSale[]> => {
+    const baseName: string | undefined = baseAppId ? (await this.getSteamAppData(baseAppId))?.name : undefined
     const missing = sales.filter((sale) => !this.itadTitles.has(sale.itadId))
     for (let i = 0; i < missing.length; i += 4) {
       await Promise.all(missing.slice(i, i + 4).map(async (sale) => {
@@ -294,7 +330,10 @@ export class IsThereAnyDealService {
         }
       }))
     }
-    return sales.map((sale) => ({ ...sale, name: this.itadTitles.get(sale.itadId) ?? `DLC ${sale.steamAppId}` }))
+    return sales.map((sale) => {
+      const title = this.itadTitles.get(sale.itadId)
+      return { ...sale, name: title ? stripBaseGameName(title, baseName) : `DLC ${sale.steamAppId}` }
+    })
   }
 
   public getEditionsForSteamAppId = async (appId: string): Promise<Edition[]> => {

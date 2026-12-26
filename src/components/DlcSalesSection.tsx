@@ -1,6 +1,7 @@
 import { Field, PanelSection, PanelSectionRow } from 'decky-frontend-lib'
 import { useEffect, useState } from 'react'
 import { CACHE } from '../utils/Cache'
+import { formatDeal, PriceDisplay } from '../utils/formatDeal'
 import { DlcSale, isThereAnyDealService } from '../service/IsThereAnyDealService'
 
 type State =
@@ -13,7 +14,7 @@ type State =
  * Every on-sale DLC for the game whose store page is open, biggest discount first.
  * Rows are focusable so a controller can scroll through long lists.
  */
-const DlcSalesSection = ({ enabled }: { enabled: boolean }) => {
+const DlcSalesSection = ({ enabled, display }: { enabled: boolean; display: PriceDisplay }) => {
   const [appId, setAppId] = useState<string>()
   const [state, setState] = useState<State>({ status: "idle" })
 
@@ -32,7 +33,7 @@ const DlcSalesSection = ({ enabled }: { enabled: boolean }) => {
     }
     setState({ status: "loading" })
     isThereAnyDealService.getDlcSales(appId)
-      .then((sales) => isThereAnyDealService.getDlcNames(sales))
+      .then((sales) => isThereAnyDealService.getDlcNames(sales, appId))
       .then((sales) => { if (!cancelled) setState({ status: "done", sales }) })
       .catch((e: Error) => { if (!cancelled) setState({ status: "error", message: e?.message ?? "Lookup failed" }) })
     return () => { cancelled = true }
@@ -57,7 +58,7 @@ const DlcSalesSection = ({ enabled }: { enabled: boolean }) => {
           highlightOnFocus
           padding="compact"
           label={sale.name}
-          description={`${sale.deal.shop.name}: ${sale.deal.price.currency} ${sale.deal.price.amount} (-${sale.deal.cut}%)`}
+          description={formatDeal(sale.deal, display, true)}
         />
       </PanelSectionRow>
     ))

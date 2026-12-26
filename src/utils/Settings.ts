@@ -9,6 +9,7 @@ export enum Setting {
   PADDING_BOTTOM = "paddingBottom",
   STOREFRONTS = "storefronts",
   INCLUDE_DLC = "includeDlc",
+  PRICE_DISPLAY = "priceDisplay",
 
 }
 
@@ -22,7 +23,8 @@ export class Settings {
     fontSize: 16,
     paddingBottom: 10,
     storefronts: [Storefronts.meta.Steam],
-    includeDlc: true
+    includeDlc: true,
+    priceDisplay: "both"
   };
 
   constructor(serverAPI: ServerAPI) {

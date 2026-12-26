@@ -8,6 +8,7 @@ export function useSettings() {
   const [fontSize, setFontSize] = useState<number>(SETTINGS.defaults.fontSize);
   const [paddingBottom, setPaddingBottom] = useState<number>(SETTINGS.defaults.paddingBottom);
   const STEAM_ONLY_DEFAULT: Record<StorefrontKey, boolean> = { Steam: true, Epic: false, GOG: false, Ubisoft: false, EA: false, Rockstar: false };
+  const [priceDisplay, setPriceDisplay] = useState<string>(SETTINGS.defaults.priceDisplay);
   const [includeDlc, setIncludeDlc] = useState<boolean>(SETTINGS.defaults.includeDlc);
   const [storefronts, setStorefronts] = useState<Record<StorefrontKey, boolean>>(STEAM_ONLY_DEFAULT);
 
@@ -29,6 +30,10 @@ export function useSettings() {
       const loadedPaddingBottom = await SETTINGS.load(Setting.PADDING_BOTTOM);
       if (!mounted) return;
       if (loadedPaddingBottom) setPaddingBottom(Number(loadedPaddingBottom));
+
+      const loadedPriceDisplay = await SETTINGS.load(Setting.PRICE_DISPLAY);
+      if (!mounted) return;
+      if (loadedPriceDisplay) setPriceDisplay(String(loadedPriceDisplay));
 
       const loadedIncludeDlc = await SETTINGS.load(Setting.INCLUDE_DLC);
       if (!mounted) return;
@@ -65,6 +70,11 @@ export function useSettings() {
     SETTINGS.save(Setting.PADDING_BOTTOM, p);
   }
 
+  const savePriceDisplay = (v: string) => {
+    setPriceDisplay(v);
+    SETTINGS.save(Setting.PRICE_DISPLAY, v);
+  }
+
   const saveIncludeDlc = (v: boolean) => {
     setIncludeDlc(v);
     SETTINGS.save(Setting.INCLUDE_DLC, v);
@@ -87,6 +97,8 @@ export function useSettings() {
     savePaddingBottom,
     includeDlc,
     saveIncludeDlc,
+    priceDisplay,
+    savePriceDisplay,
     storefronts,
     toggleStorefront,
     storefrontKeys: Storefronts.keys
